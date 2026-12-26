@@ -138,7 +138,7 @@ public class BrowserActivity extends Activity {
         });
         // Standard WebView download notification only, not network/stream interception.
         web.setDownloadListener((url, userAgent, disposition, mime, length) -> {
-            if (mainFailed || !PublicLinks.isHttps(url) || PublicLinks.extension(mime) == null) {
+            if (mainFailed || !PublicLinks.offeredMedia(url, mime, disposition)) {
                 Toast.makeText(this, "اختر ملف فيديو أو صوت مباشر يتيحه الموقع.", Toast.LENGTH_SHORT).show();
                 return;
             }

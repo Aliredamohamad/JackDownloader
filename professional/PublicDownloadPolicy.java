@@ -96,6 +96,8 @@ final class PublicDownloadPolicy {
     static Failure classify(String raw) {
         String m = String.valueOf(raw).toLowerCase(Locale.ROOT);
         // Check restrictions before ambiguous extractor or format messages.
+        if (java.util.regex.Pattern.compile("\\b(?:http(?: error)?|status(?: code)?)\\s*[: ]?\\s*(?:401|403|407|429|451|404|410)\\b").matcher(m).find())
+            return Failure.RESTRICTED;
         if (contains(m, "login", "log in", "sign in", "sign-in", "authentication",
                 "private video", "private content", "this video is private", "members-only", "members only",
                 "requires an account", "registered users", "not publicly available", "not authorized",
@@ -128,6 +130,11 @@ final class PublicDownloadPolicy {
 
     static boolean mayTryGeneric(String error) {
         return classify(error) == Failure.EXTRACTION;
+    }
+
+    static boolean mayTryDirect(String mode, int height, boolean genericAlreadyTried, String error) {
+        return "auto".equals(mode) && height == 0 && genericAlreadyTried
+                && classify(error) == Failure.EXTRACTION;
     }
 
     static boolean mayTryOtherFormat(String error) {

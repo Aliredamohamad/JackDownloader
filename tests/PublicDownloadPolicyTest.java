@@ -29,6 +29,16 @@ public final class PublicDownloadPolicyTest {
         check(!PublicDownloadPolicy.mayTryGeneric("Network is unreachable"), "No generic after network failure");
         check(!PublicDownloadPolicy.mayTryOtherFormat("No space left on device"), "No download retry on disk full");
 
+        check(PublicDownloadPolicy.mayTryDirect("auto", 0, true, "Unsupported URL"), "Automatic direct media fallback");
+        check(!PublicDownloadPolicy.mayTryDirect("auto", 720, true, "Unsupported URL"), "Respect requested quality");
+        check(!PublicDownloadPolicy.mayTryDirect("mp3", 0, true, "Unsupported URL"), "Respect explicit format");
+        check(!PublicDownloadPolicy.mayTryDirect("auto", 0, false, "Unsupported URL"), "Named and generic extractors first");
+        for (String blocked : new String[]{"HTTP Error 403: Forbidden", "Unsupported URL: HTTP 403",
+                "Unsupported URL: status code 429", "No video found: login required", "DRM protected"}) {
+            check(!PublicDownloadPolicy.mayTryDirect("auto",0,true,blocked), "No direct alternate after restriction");
+            check(!PublicDownloadPolicy.mayTryGeneric(blocked), "No generic alternate after restriction");
+        }
+
         List<String[]> normal = PublicDownloadPolicy.publicOptions(false);
         check(has(normal, "--ignore-config"), "No local configuration");
         check(has(normal, "--no-cookies"), "No imported cookies");

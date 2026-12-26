@@ -64,11 +64,11 @@ public class MainActivity extends Activity {
             "auto", "mp4", "mkv", "webm", "mov", "mp3", "m4a", "wav", "flac", "opus", "original"
     };
     private static final String[] QUALITY_CHOICES = {
-            "تلقائي • جودة متوازنة 1080p", "أعلى جودة متاحة", "8K • 4320p", "4K • 2160p",
+            "تلقائي • حسب المصدر", "جودة متوازنة 1080p", "8K • 4320p", "4K • 2160p",
             "2K • 1440p", "Full HD • 1080p", "HD • 720p",
             "480p", "360p", "240p"
     };
-    private static final int[] HEIGHTS = {1080, 0, 4320, 2160, 1440, 1080, 720, 480, 360, 240};
+    private static final int[] HEIGHTS = {0, 1080, 4320, 2160, 1440, 1080, 720, 480, 360, 240};
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private boolean ready = false;
@@ -393,6 +393,8 @@ public class MainActivity extends Activity {
         if (url == null) { toast("ألصق رابط فيديو أو صوت أولاً"); return; }
         if ((!ready && !originalSelected()) || analyzing || DownloadService.running) return;
         final boolean direct = originalSelected();
+        final String selectedMode = EXTENSIONS[formatSpinner.getSelectedItemPosition()];
+        final int selectedHeight = HEIGHTS[qualitySpinner.getSelectedItemPosition()];
         analyzing = true;
         updateActions();
         statusText.setText("جارٍ تحليل الرابط...");
@@ -401,7 +403,7 @@ public class MainActivity extends Activity {
             try {
                 if (direct) {
                     try (PublicLinks.Reply file = PublicLinks.openMedia(url)) {
-                        final String type = file.contentType();
+                        final String type = file.mediaExtension();
                         clearAnalysisFailure();
                         runOnUiThread(() -> {
                             titleText.setText("ملف مباشر • " + type);
@@ -418,7 +420,23 @@ public class MainActivity extends Activity {
                     analyzed = YoutubeDL.getInstance().getInfo(DownloadService.publicRequest(resolved, false));
                 } catch (Exception initial) {
                     if (!PublicDownloadPolicy.mayTryGeneric(initial.getMessage())) throw initial;
-                    analyzed = YoutubeDL.getInstance().getInfo(DownloadService.publicRequest(resolved, true));
+                    try {
+                        analyzed = YoutubeDL.getInstance().getInfo(DownloadService.publicRequest(resolved, true));
+                    } catch (Exception secondary) {
+                        if (!PublicDownloadPolicy.mayTryDirect(selectedMode, selectedHeight, true, secondary.getMessage()))
+                            throw secondary;
+                        stage = "فحص الملف العام المباشر";
+                        try (PublicLinks.Reply file = PublicLinks.openMedia(resolved)) {
+                            final String type = file.mediaExtension();
+                            clearAnalysisFailure();
+                            runOnUiThread(() -> {
+                                titleText.setText("ملف مصدر مباشر • " + type);
+                                statusText.setText("يتوفر ملف وسائط مباشر؛ سيحفظ التطبيق جودة المصدر وصيغته.");
+                                refreshErrorButton();
+                            });
+                        }
+                        return;
+                    }
                 }
                 final VideoInfo info = analyzed;
                 clearAnalysisFailure();

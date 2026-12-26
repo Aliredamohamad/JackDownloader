@@ -197,6 +197,7 @@ public class DownloadService extends Service {
         int formatAttempts = PublicDownloadPolicy.isAudio(extension) ? 2 : 3;
         int formatAttempt = 0;
         boolean generic = false;
+        boolean tryDirect = false;
         try {
             if (cancelled.get()) return;
             File parent = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
@@ -296,6 +297,9 @@ public class DownloadService extends Service {
                     if (!generic && PublicDownloadPolicy.mayTryGeneric(detail)) {
                         generic = true;
                         showProgress("أجرّب اكتشاف الوسائط العامة في الصفحة...", 0);
+                    } else if (PublicDownloadPolicy.mayTryDirect(extension, maxHeight, generic, detail)) {
+                        tryDirect = true;
+                        break;
                     } else if (formatAttempt + 1 < formatAttempts
                             && PublicDownloadPolicy.mayTryOtherFormat(detail)) {
                         formatAttempt++;
@@ -307,6 +311,22 @@ public class DownloadService extends Service {
                     currentProcess = null;
                     deleteTree(attemptDir);
                 }
+            }
+            if (!succeeded && tryDirect && !cancelled.get()) {
+                // Only automatic source-quality mode, after an ordinary extraction failure.
+                // Never attempt another route after a site denies access.
+                diagnostic = "";
+                stage = "فحص الملف العام المباشر";
+                File file = downloadOriginal(resolved, staging);
+                if (cancelled.get()) return;
+                stage = "حفظ الملف في الهاتف";
+                savePublicDownload(file);
+                succeeded = true;
+                progress = 100;
+                getSharedPreferences("download_state", MODE_PRIVATE).edit()
+                        .remove("last_error").remove("last_diagnostic").apply();
+                updateState("✓ تم حفظ ملف المصدر بصيغته وجودته الأصلية • Download/Jack Downloader", 100, false);
+                return;
             }
             if (!succeeded && !cancelled.get())
                 throw new DownloadFailedException(lastFailure);
@@ -338,7 +358,7 @@ public class DownloadService extends Service {
     private File downloadOriginal(String url, File staging) throws IOException {
         showProgress("جارٍ الاتصال برابط الملف المباشر...", 0);
         try (PublicLinks.Reply response = PublicLinks.openMedia(url)) {
-            String ext = PublicLinks.extension(response.contentType());
+            String ext = response.mediaExtension();
             if (ext == null) throw new IOException("ليس ملف وسائط مباشراً");
             File file = new File(staging, "Jack_" + System.currentTimeMillis() + "." + ext);
             long expected = response.length();
