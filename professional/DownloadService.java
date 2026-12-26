@@ -220,8 +220,8 @@ public class DownloadService extends Service {
                 return;
             }
 
-            stage = "تحويل رابط المشاركة";
-            String resolved = PublicLinks.resolveShare(url);
+            stage = "تهيئة الرابط لمحرك التنزيل";
+            String resolved = url; // The extractor handles ordinary share redirects itself.
             if (cancelled.get()) return;
             stage = "تشغيل محرك yt-dlp";
             YoutubeDL.getInstance().init(getApplicationContext());

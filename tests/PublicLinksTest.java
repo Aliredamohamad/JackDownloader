@@ -66,6 +66,21 @@ public final class PublicLinksTest {
         check(PublicLinks.sniff(new byte[]{0,0,0},3,"mp4") == null,"Unknown binary not trusted by extension");
         check("mp3".equals(PublicLinks.extension("audio/mpeg")), "Audio file type");
         check("webm".equals(PublicLinks.extension("video/webm")), "Video file type");
+        // Browser source candidates, independent of website/domain.
+        check(PublicLinks.pageMediaKind("https://cdn.example.test/movie.mp4","",true)==1,"Browser video file");
+        check(PublicLinks.pageMediaKind("https://new-site.example.test/video?id=123","video/webm",true)==1,"Extensionless source");
+        check(PublicLinks.pageMediaKind("https://another.example.test/media","",true)==1,"Visible extensionless video checked later");
+        check(PublicLinks.pageMediaKind("https://another.example.test/media","",false)==0,"Unknown explicit link rejected");
+        check(PublicLinks.pageMediaKind("https://stream.example.test/live.m3u8?x=1","",true)==2,"HLS URL");
+        check(PublicLinks.pageMediaKind("https://stream.example.test/manifest","application/dash+xml",true)==2,"DASH MIME");
+        check(PublicLinks.pageMediaKind("https://stream.example.test/list.mpd","",true)==2,"DASH URL");
+        check(PublicLinks.pageMediaKind("https://stream.example.test/list","application/vnd.apple.mpegurl",true)==2,"HLS MIME");
+        check(PublicLinks.pageMediaKind("https://download.example.test/file.mp4","",false)==1,"Explicit download link");
+        check(PublicLinks.pageMediaKind("https://download.example.test/file.mp4","text/html",true)==0,"Reject HTML");
+        check(PublicLinks.pageMediaKind("blob:https://example.test/123","video/mp4",true)==0,"Reject blob");
+        check(PublicLinks.pageMediaKind("file:///sdcard/test.mp4","video/mp4",true)==0,"Reject local file URL");
+        check(PublicLinks.pageMediaKind("https://user:secret@site.test/movie.mp4","video/mp4",true)==0,"Reject credential URL");
+        check(PublicLinks.pageMediaKind("https://site.test/?id=123","application/zip",true)==0,"Reject archive");
         String diagnostic=PublicLinks.diagnostic("test","https://example.test/id?token=secret",new IOException("HTTP Error 403: https://example.test/?token=secret"));
         check(diagnostic.contains("403") && diagnostic.contains("example.test") && !diagnostic.contains("secret"),"Safe diagnostic");
         System.out.println("PASS: "+checks+" public link/transport assertions.");

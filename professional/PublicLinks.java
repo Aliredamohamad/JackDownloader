@@ -179,6 +179,30 @@ final class PublicLinks {
         try { return filenameExtension(https(url).getPath()) != null; }
         catch (Exception e) { return false; }
     }
+    // Classifies a visible HTML video source or an explicit download link.
+    // 0 = unsupported, 1 = direct media file, 2 = public adaptive stream.
+    static int pageMediaKind(String url, String type, boolean videoElement) {
+        if (!isHttps(url)) return 0;
+        String mime = type == null ? "" : type.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        String path = httpsPath(url);
+        if (mime.equals("application/vnd.apple.mpegurl") || mime.equals("application/x-mpegurl")
+                || mime.equals("audio/mpegurl") || mime.equals("audio/x-mpegurl")
+                || mime.equals("application/dash+xml") || path.endsWith(".m3u8") || path.endsWith(".mpd"))
+            return 2;
+        if (mime.startsWith("text/") || mime.equals("application/json") || mime.equals("application/zip"))
+            return 0;
+        if (extension(type) != null || looksLikeMediaUrl(url)) return 1;
+        // A visible video may use an extensionless URL. Its response must still pass
+        // the original-file MIME/signature check before anything can be saved.
+        if (videoElement && (mime.isEmpty() || isBinary(type))) return 1;
+        return 0;
+    }
+
+    private static String httpsPath(String value) {
+        try { return https(value).getPath().toLowerCase(Locale.ROOT); }
+        catch (Exception e) { return ""; }
+    }
+
     static boolean offeredMedia(String url, String type, String disposition) {
         return isHttps(url) && (extension(type) != null ||
                 (isBinary(type) && (looksLikeMediaUrl(url) || filenameExtension(disposition) != null)));
@@ -249,7 +273,7 @@ final class PublicLinks {
             Matcher m = Pattern.compile("(?i)HTTP(?: Error)?\\s*[: ]?\\s*([45][0-9]{2})").matcher(raw);
             if (m.find()) status = Integer.parseInt(m.group(1));
         }
-        return "Jack Downloader Pro 1.9\nالمرحلة: " + stage + "\nالمصدر: " +
+        return "Jack Downloader Pro 2.0\nالمرحلة: " + stage + "\nالمصدر: " +
                 (h == null ? "غير معروف" : h) + "\nرمز HTTP: " +
                 (status > 0 ? Integer.toString(status) : "غير متاح") +
                 "\nنوع الخطأ: " + ((status == 401 || status == 403 || status == 407 || status == 429 || status == 451) ?

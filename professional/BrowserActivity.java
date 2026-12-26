@@ -26,7 +26,13 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
-/** A distinct, user-driven public web browser; never intercepts or scrapes streams. */
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+
+/** A user-driven public web browser; reads standard visible media elements, never intercepts requests. */
 public class BrowserActivity extends Activity {
     static final String EXTRA_URL = "browser_url", EXTRA_DIRECT = "browser_direct";
     private static final int BG = 0xff0a1020, CARD = 0xff172941, TEXT = 0xffe7edf5, ACCENT = 0xff58d9c5;
@@ -34,7 +40,7 @@ public class BrowserActivity extends Activity {
     private EditText address;
     private TextView status;
     private ProgressBar progress;
-    private Button usePage;
+    private Button usePage, mediaSources;
     private boolean mainFailed = false, loading = false;
 
     @Override protected void onCreate(Bundle state) {
@@ -121,7 +127,7 @@ public class BrowserActivity extends Activity {
             }
             @Override public void onPageFinished(WebView v, String url) {
                 loading = false; refreshUse();
-                if (!mainFailed) status.setText("اختر رابط الصفحة للتحليل أو زر الحفظ الذي يتيحه الموقع.");
+                if (!mainFailed) status.setText("حلّل رابط الصفحة أو اختر مصادر الفيديو التي تعرضها.");
             }
             @Override public void onReceivedHttpError(WebView v, WebResourceRequest request, WebResourceResponse response) {
                 if (request.isForMainFrame()) fail("استجابة الموقع: HTTP " + response.getStatusCode());
@@ -163,6 +169,9 @@ public class BrowserActivity extends Activity {
         });
         bottom.addView(usePage, new LinearLayout.LayoutParams(0, dp(50), 2));
         root.addView(bottom);
+        mediaSources = button("مصادر الفيديو في الصفحة", true);
+        mediaSources.setOnClickListener(v -> chooseVisibleMedia());
+        root.addView(mediaSources, new LinearLayout.LayoutParams(-1, dp(48)));
         refreshUse();
         String incoming = getIntent().getStringExtra(EXTRA_URL);
         if (state != null) web.restoreState(state);
@@ -173,8 +182,75 @@ public class BrowserActivity extends Activity {
         mainFailed = true; loading = false; status.setText(message); refreshUse();
     }
     private void refreshUse() {
-        if (usePage != null) usePage.setEnabled(!mainFailed && !loading && web != null && PublicLinks.isHttps(web.getUrl()));
+        boolean available = !mainFailed && !loading && web != null && PublicLinks.isHttps(web.getUrl());
+        if (usePage != null) usePage.setEnabled(available);
+        if (mediaSources != null) mediaSources.setEnabled(available);
     }
+    // Inspect only standard, visible video elements and explicit download links
+    // on the page the user opened; no requests are intercepted, no cookies or headers
+    // are exported, and blob/DRM media is not used as a download source.
+    private static final String VISIBLE_MEDIA_SCRIPT =
+            "(function(){var out=[];function visible(e){var r=e.getBoundingClientRect(),s=getComputedStyle(e);"
+            + "return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none';}"
+            + "function add(u,t,v){if(out.length>=40||!u)return;try{var a=new URL(u,document.baseURI);"
+            + "if(a.protocol==='https:'&&!a.username&&!a.password)out.push({url:a.href,type:t||'',video:v});}catch(e){}}"
+            + "document.querySelectorAll('video').forEach(function(v){if(!visible(v)||v.mediaKeys||"
+            + "(v.currentSrc||'').startsWith('blob:'))return;"
+            + "add(v.currentSrc,'',true);add(v.getAttribute('src'),v.getAttribute('type'),true);"
+            + "v.querySelectorAll('source[src]').forEach(function(s){add(s.src,s.type,true);});});"
+            + "document.querySelectorAll('a[download][href]').forEach(function(a){if(visible(a))add(a.href,a.type,false);});"
+            + "return out;})()";
+
+    private void chooseVisibleMedia() {
+        if (mainFailed || loading || web == null) return;
+        final String page = web.getUrl();
+        if (!PublicLinks.isHttps(page)) return;
+        mediaSources.setEnabled(false);
+        status.setText("جارٍ قراءة مصادر الفيديو الظاهرة في الصفحة...");
+        web.evaluateJavascript(VISIBLE_MEDIA_SCRIPT, raw -> {
+            if (isFinishing() || isDestroyed() || web == null) return;
+            refreshUse();
+            if (mainFailed || loading || !page.equals(web.getUrl())) return;
+            LinkedHashMap<String, Integer> found = new LinkedHashMap<>();
+            try {
+                JSONArray items = new JSONArray(raw);
+                for (int i = 0; i < items.length() && found.size() < 20; i++) {
+                    JSONObject item = items.optJSONObject(i);
+                    if (item == null) continue;
+                    String url = item.optString("url");
+                    int kind = PublicLinks.pageMediaKind(url, item.optString("type"), item.optBoolean("video"));
+                    if (kind != 0) {
+                        Integer previous = found.get(url);
+                        if (previous == null || kind == 2) found.put(url, kind);
+                    }
+                }
+            } catch (Exception ignored) { }
+            if (found.isEmpty()) {
+                status.setText("لم يظهر مصدر فيديو مباشر في الصفحة. يمكنك تحليل رابط الصفحة.");
+                return;
+            }
+            ArrayList<String> urls = new ArrayList<>(found.keySet());
+            String[] labels = new String[urls.size()];
+            for (int i = 0; i < urls.size(); i++) {
+                String url = urls.get(i);
+                String host = PublicLinks.host(url);
+                Uri uri = Uri.parse(url);
+                String name = uri.getLastPathSegment();
+                if (name == null || name.isEmpty()) name = "فيديو";
+                if (name.length() > 50) name = name.substring(0, 50) + "…";
+                labels[i] = (found.get(url) == 2 ? "بث HLS/DASH" : "ملف وسائط") + " • " + host + "\n" + name;
+            }
+            status.setText(String.format(Locale.ROOT, "عُثر على %d مصدر وسائط ظاهر.", urls.size()));
+            new AlertDialog.Builder(this).setTitle("اختر الفيديو الذي يحق لك حفظه")
+                    .setItems(labels, (dialog, index) -> {
+                        String url = urls.get(index);
+                        if (!mainFailed && !loading && page.equals(web.getUrl()))
+                            returnLink(url, found.get(url) == 1);
+                    })
+                    .setNegativeButton("إلغاء", null).show();
+        });
+    }
+
     private void navigateInput() {
         String text = address.getText().toString().trim();
         if (text.isEmpty()) return;

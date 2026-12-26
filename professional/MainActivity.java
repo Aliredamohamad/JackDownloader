@@ -399,7 +399,7 @@ public class MainActivity extends Activity {
         updateActions();
         statusText.setText("جارٍ تحليل الرابط...");
         executor.execute(() -> {
-            String stage = direct ? "فحص الملف الأصلي" : "تحويل رابط المشاركة";
+            String stage = direct ? "فحص الملف الأصلي" : "تهيئة الرابط لمحرك التنزيل";
             try {
                 if (direct) {
                     try (PublicLinks.Reply file = PublicLinks.openMedia(url)) {
@@ -413,7 +413,7 @@ public class MainActivity extends Activity {
                     }
                     return;
                 }
-                String resolved = PublicLinks.resolveShare(url);
+                String resolved = url; // The extractor handles ordinary share redirects itself.
                 stage = "تحليل الصفحة بمحرك yt-dlp";
                 VideoInfo analyzed;
                 try {

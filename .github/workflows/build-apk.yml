@@ -1,4 +1,4 @@
-name: Build Jack Downloader Pro 1.9
+name: Build Jack Downloader Pro 2.0
 
 on:
   workflow_dispatch:
@@ -48,8 +48,8 @@ jobs:
               implementation 'androidx.media3:media3-ui:1.11.1'
           }
           GRADLE
-          sed -i "s/versionCode 1/versionCode 19/" "$APP/app/build.gradle"
-          sed -i "s/versionName '1.0.0'/versionName '1.9.0'/" "$APP/app/build.gradle"
+          sed -i "s/versionCode 1/versionCode 20/" "$APP/app/build.gradle"
+          sed -i "s/versionName '1.0.0'/versionName '2.0.0'/" "$APP/app/build.gradle"
           python3 - <<'PY'
           from pathlib import Path
           p=Path("JackDownloaderAndroid/app/src/main/res/layout/activity_main.xml")
@@ -78,6 +78,7 @@ jobs:
           javac -encoding UTF-8 -d policy-test professional/PublicDownloadPolicy.java professional/PublicLinks.java tests/PublicDownloadPolicyTest.java tests/PublicLinksTest.java
           java -cp policy-test com.jack.downloader.PublicDownloadPolicyTest
           java -cp policy-test com.jack.downloader.PublicLinksTest
+          node tests/VisibleMediaScriptTest.js
 
       - name: Android SDK
         uses: android-actions/setup-android@v4
@@ -102,7 +103,7 @@ jobs:
           sed -i "s/abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'/abiFilters 'arm64-v8a'/g" JackDownloaderAndroid/app/build.gradle
           gradle -p JackDownloaderAndroid :app:assembleDebug --no-daemon --stacktrace
           mkdir -p output
-          cp JackDownloaderAndroid/app/build/outputs/apk/debug/app-debug.apk output/JackDownloader-Pro-1.9-arm64.apk
+          cp JackDownloaderAndroid/app/build/outputs/apk/debug/app-debug.apk output/JackDownloader-Pro-2.0-arm64.apk
 
       - name: Build ARM32 Pro APK
         shell: bash
@@ -110,7 +111,7 @@ jobs:
           set -euo pipefail
           sed -i "s/abiFilters 'arm64-v8a'/abiFilters 'armeabi-v7a'/g" JackDownloaderAndroid/app/build.gradle
           gradle -p JackDownloaderAndroid :app:clean :app:assembleDebug --no-daemon --stacktrace
-          cp JackDownloaderAndroid/app/build/outputs/apk/debug/app-debug.apk output/JackDownloader-Pro-1.9-arm32.apk
+          cp JackDownloaderAndroid/app/build/outputs/apk/debug/app-debug.apk output/JackDownloader-Pro-2.0-arm32.apk
 
       - name: Verify APKs and prepare source
         shell: bash
@@ -124,7 +125,7 @@ jobs:
             sha256sum "$apk"
             ls -lh "$apk"
           done
-          (cd output && sha256sum JackDownloader-Pro-1.9-arm64.apk JackDownloader-Pro-1.9-arm32.apk > SHA256SUMS.txt)
+          (cd output && sha256sum JackDownloader-Pro-2.0-arm64.apk JackDownloader-Pro-2.0-arm32.apk > SHA256SUMS.txt)
           (cd JackDownloaderAndroid && zip -qr ../output/JackDownloader-Pro-Source.zip \
             app/src app/build.gradle settings.gradle build.gradle gradle.properties README.md)
           unzip -tqq output/JackDownloader-Pro-Source.zip
@@ -132,7 +133,7 @@ jobs:
       - name: Upload builds
         uses: actions/upload-artifact@v4
         with:
-          name: JackDownloader-Pro-1.9
+          name: JackDownloader-Pro-2.0
           path: output/*
           if-no-files-found: error
           retention-days: 21
@@ -143,10 +144,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if gh release view v1.9.0 >/dev/null 2>&1; then
-            gh release upload v1.9.0 output/* --clobber
+          if gh release view v2.0.0 >/dev/null 2>&1; then
+            gh release upload v2.0.0 output/* --clobber
           else
-            gh release create v1.9.0 output/* \
-              --title "Jack Downloader Pro 1.9.0" \
-              --notes "Jack Downloader Pro 1.9.0: automatic public media routing for unrestricted source quality, verified original-file fallback after ordinary extraction errors, broader MIME support and binary container signature checks, additional error classification, browser downloads and built-in player retained. Automatic quality now uses the source, with 1080p and other caps selectable. No alternate route after access denial, no login or DRM bypass. Android 7.0+ with temporary debug signing; save data before replacing an install with a different signature."
+            gh release create v2.0.0 output/* \
+              --title "Jack Downloader Pro 2.0.0" \
+              --notes "Jack Downloader Pro 2.0.0: original share URLs now go directly to the maintained extractor, without an extra TikTok-specific preflight. The integrated browser offers a chooser for visible public video sources and explicit download links, with direct files and HLS/DASH routed appropriately. No request interception, browser session transfer, site access or DRM bypass. Android 7.0+ with temporary debug signing."
           fi
