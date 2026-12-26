@@ -192,7 +192,9 @@ public class DownloadService extends Service {
         String jobId = "jack_" + UUID.randomUUID().toString();
         boolean succeeded = false;
         String lastFailure = "لم ينجح التنزيل من المصدر المحدد";
-        int attempts = isAudio(extension) ? 2 : 3;
+        int formatAttempts = PublicDownloadPolicy.isAudio(extension) ? 2 : 3;
+        int formatAttempt = 0;
+        boolean generic = false;
         try {
             YoutubeDL.getInstance().init(getApplicationContext());
             FFmpeg.getInstance().init(getApplicationContext());
@@ -204,20 +206,22 @@ public class DownloadService extends Service {
             if (!staging.mkdirs() && !staging.isDirectory())
                 throw new IOException("تعذّر إنشاء مجلد التنزيل المؤقت");
 
-            for (int attempt = 0; attempt < attempts && !cancelled.get(); attempt++) {
-                File attemptDir = new File(staging, "attempt-" + (attempt + 1));
+            // At most three format attempts and one extra public generic-extractor attempt.
+            for (int step = 0; step < formatAttempts + 1 && !cancelled.get(); step++) {
+                File attemptDir = new File(staging, "attempt-" + (step + 1));
                 if (!attemptDir.mkdirs() && !attemptDir.isDirectory())
                     throw new IOException("تعذّر تجهيز مساحة التنزيل");
 
-                String processId = jobId + "_" + (attempt + 1);
+                String processId = jobId + "_" + (step + 1);
                 currentProcess = processId;
                 progress = 0;
                 try {
                     YoutubeDLRequest request = makeRequest(
-                            url, extension, maxHeight, attemptDir, attempt);
-                    showProgress(attempt == 0
-                            ? "جارٍ تنزيل الفيديو أو الصوت..."
-                            : "جارٍ تجربة طريقة تنزيل بديلة (" + (attempt + 1) + "/" + attempts + ")...", 0);
+                            url, extension, maxHeight, attemptDir, formatAttempt, generic);
+                    showProgress(generic
+                            ? "جارٍ اكتشاف الوسائط العامة عبر المستخرج العام..."
+                            : formatAttempt == 0 ? "جارٍ تنزيل الفيديو أو الصوت..."
+                            : "جارٍ تجربة صيغة تنزيل بديلة...", 0);
 
                     YoutubeDL.getInstance().execute(request, processId, (percent, etaSeconds, line) -> {
                         if (cancelled.get()) return Unit.INSTANCE;
@@ -232,10 +236,7 @@ public class DownloadService extends Service {
 
                     File[] downloaded = attemptDir.listFiles((folder, name) -> {
                         String n = name.toLowerCase(Locale.ROOT);
-                        return !n.endsWith(".part") && !n.endsWith(".ytdl")
-                                && !n.endsWith(".temp") && !n.endsWith(".json")
-                                && !n.endsWith(".jpg") && !n.endsWith(".jpeg")
-                                && !n.endsWith(".png") && !n.endsWith(".webp");
+                        return isMediaFilename(n) && !n.contains(".part.");
                     });
                     if (downloaded == null || downloaded.length == 0)
                         throw new IOException("لم ينتج ملف مكتمل من رابط الفيديو");
@@ -245,7 +246,11 @@ public class DownloadService extends Service {
                     for (File file : downloaded) {
                         if (cancelled.get()) return;
                         if (file.isFile() && file.length() > 0) {
-                            savePublicDownload(file);
+                            try {
+                                savePublicDownload(file);
+                            } catch (IOException saveError) {
+                                throw new IOException("تعذّر حفظ الملف: " + message(saveError), saveError);
+                            }
                             saved++;
                         }
                     }
@@ -254,7 +259,7 @@ public class DownloadService extends Service {
                     progress = 100;
                     getSharedPreferences("download_state", MODE_PRIVATE)
                             .edit().remove("last_error").apply();
-                    String result = attempt > 0
+                    String result = formatAttempt > 0
                             ? "✓ اكتمل التنزيل بطريقة بديلة • تحقّق من صيغة الملف المحفوظ"
                             : "✓ اكتمل التنزيل • محفوظ في Download/Jack Downloader";
                     updateState(result, 100, false);
@@ -262,8 +267,18 @@ public class DownloadService extends Service {
                 } catch (Exception problem) {
                     if (cancelled.get()) return;
                     lastFailure = friendlyFailure(problem);
-                    if (attempt + 1 < attempts && canFallback(problem)) {
-                        showProgress("تعذّرت الطريقة الحالية؛ أجرّب صيغة تنزيل أبسط...", 0);
+                    if (problem instanceof InterruptedException) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                    String detail = problem.getMessage();
+                    if (!generic && PublicDownloadPolicy.mayTryGeneric(detail)) {
+                        generic = true;
+                        showProgress("أجرّب اكتشاف الوسائط العامة في الصفحة...", 0);
+                    } else if (formatAttempt + 1 < formatAttempts
+                            && PublicDownloadPolicy.mayTryOtherFormat(detail)) {
+                        formatAttempt++;
+                        showProgress("تعذّرت الصيغة الحالية؛ أجرّب صيغة تنزيل أبسط...", 0);
                     } else {
                         break;
                     }
@@ -273,10 +288,10 @@ public class DownloadService extends Service {
                 }
             }
             if (!succeeded && !cancelled.get())
-                throw new IOException(lastFailure);
+                throw new DownloadFailedException(lastFailure);
         } catch (Exception ex) {
             if (!cancelled.get()) {
-                String error = friendlyFailure(ex);
+                String error = ex instanceof DownloadFailedException ? ex.getMessage() : friendlyFailure(ex);
                 getSharedPreferences("download_state", MODE_PRIVATE)
                         .edit().putString("last_error", error).apply();
                 updateState("فشل التنزيل: " + error, progress, false);
@@ -298,84 +313,34 @@ public class DownloadService extends Service {
         }
     }
 
-    private YoutubeDLRequest makeRequest(String url, String extension,
-            int maxHeight, File folder, int attempt) {
+    static YoutubeDLRequest publicRequest(String url, boolean generic) {
         YoutubeDLRequest request = new YoutubeDLRequest(url);
-        request.addOption("--no-playlist");
-        request.addOption("--no-mtime");
-        request.addOption("--no-overwrites");
-        request.addOption("--retries", 6);
-        request.addOption("--fragment-retries", 6);
-        request.addOption("--extractor-retries", 3);
-        request.addOption("--socket-timeout", 25);
-        request.addOption("-o",
-                new File(folder, "%(title).100B [%(id)s].%(ext)s").getAbsolutePath());
-
-        if (isAudio(extension)) {
-            if (attempt == 0) {
-                request.addOption("-f", "bestaudio/best");
-                request.addOption("--extract-audio");
-                request.addOption("--audio-format", extension);
-                request.addOption("--audio-quality", "2");
-            } else {
-                // FFmpeg can fail on certain devices; preserve a playable audio
-                // file rather than reject the download solely over conversion.
-                request.addOption("-f", "bestaudio[ext=m4a]/bestaudio/best");
-            }
-            return request;
-        }
-
-        String bound = maxHeight > 0 ? "[height<=" + maxHeight + "]" : "";
-        if ("auto".equals(extension)) {
-            if (attempt == 0) {
-                // MP4 video+M4A audio if available. No forced re-encoding.
-                request.addOption("-f", "bv" + bound + "[ext=mp4]+ba[ext=m4a]/"
-                        + "b" + bound + "[ext=mp4]/b" + bound + "/best");
-                request.addOption("--merge-output-format", "mp4");
-            } else if (attempt == 1) {
-                // Many social sites expose a complete video+audio file,
-                // which avoids the FFmpeg post-processing step entirely.
-                request.addOption("-f", "b" + bound + "[ext=mp4]/b" + bound + "/best");
-            } else {
-                request.addOption("-f", "bv" + bound + "+ba/b" + bound + "/best");
-            }
-            return request;
-        }
-
-        if (attempt == 0) {
-            if ("mp4".equals(extension)) {
-                request.addOption("-f", "bv" + bound + "[ext=mp4]+ba[ext=m4a]/"
-                        + "b" + bound + "[ext=mp4]/best[ext=mp4]");
-                request.addOption("--merge-output-format", "mp4");
-            } else {
-                request.addOption("-f", "bv" + bound + "+ba/b" + bound + "/best");
-                request.addOption("--merge-output-format", extension);
-                request.addOption("--remux-video", extension);
-            }
-        } else if (attempt == 1) {
-            request.addOption("-f", "b" + bound + "/best");
-        } else {
-            request.addOption("-f", "bv" + bound + "+ba/b" + bound + "/best");
-        }
+        addOptions(request, PublicDownloadPolicy.publicOptions(generic));
         return request;
     }
 
-    private static boolean canFallback(Exception error) {
-        if (error instanceof InterruptedException) return false;
-        String m = String.valueOf(error.getMessage()).toLowerCase(Locale.ROOT);
-        return !m.contains("login required")
-                && !m.contains("sign in")
-                && !m.contains("private video")
-                && !m.contains("http error 403")
-                && !m.contains("http error 429")
-                && !m.contains("drm")
-                && !m.contains("unsupported url")
-                && !m.contains("permission denied")
-                && !m.contains("no space left")
-                && !m.contains("تعذّر حفظ");
+    private static void addOptions(YoutubeDLRequest request, java.util.List<String[]> options) {
+        for (String[] value : options) {
+            if (value.length == 1) request.addOption(value[0]);
+            else request.addOption(value[0], value[1]);
+        }
     }
 
-    private static String friendlyFailure(Exception exception) {
+    private YoutubeDLRequest makeRequest(String url, String extension,
+            int maxHeight, File folder, int attempt, boolean generic) {
+        YoutubeDLRequest request = new YoutubeDLRequest(url);
+        addOptions(request, PublicDownloadPolicy.downloadOptions(extension, maxHeight, attempt, generic));
+        request.addOption("-o",
+                new File(folder, "%(title).100B [%(id)s].%(ext)s").getAbsolutePath());
+        return request;
+    }
+
+    private static boolean isMediaFilename(String name) {
+        return name.matches(".*\\.(mp4|m4v|mkv|webm|mov|avi|flv|3gp|ts|m2ts|mpg|mpeg|ogv|"
+                + "mp3|m4a|aac|wav|flac|opus|ogg|oga|weba|wma|aiff|alac|mka|ac3)$");
+    }
+
+    static String friendlyFailure(Exception exception) {
         String raw = exception.getMessage();
         if (TextUtils.isEmpty(raw)) raw = exception.getClass().getSimpleName();
         String lower = raw.toLowerCase(Locale.ROOT);
@@ -393,8 +358,13 @@ public class DownloadService extends Service {
         if (lower.contains("429") || lower.contains("too many requests")) {
             return "الموقع يقيّد كثرة الطلبات (429). جرّب لاحقاً.";
         }
+        if (lower.contains("http error 404") || lower.contains("http error 410"))
+            return "لم يعد الفيديو متاحاً على الرابط أو تم حذفه.";
+        if (PublicDownloadPolicy.classify(raw) == PublicDownloadPolicy.Failure.RESTRICTED) {
+            return "المصدر غير متاح للعامة أو يفرض قيود الوصول. جرّب رابطاً عاماً مصرحاً بتنزيله.";
+        }
         if (lower.contains("unsupported url") || lower.contains("unsupported site")) {
-            return "هذا الرابط غير مدعوم حالياً. جرّب رابط المنشور الأصلي.";
+            return "لم يجد المحرك وسائط عامة قابلة للتنزيل. جرّب رابط المنشور الأصلي أو تحديث المحرك.";
         }
         if (lower.contains("requested format is not available")
                 || lower.contains("no video formats")) {
@@ -411,7 +381,6 @@ public class DownloadService extends Service {
                 || lower.contains("connection reset") || lower.contains("network is unreachable")) {
             return "انقطع الاتصال أو انتهت المهلة. افحص الإنترنت وأعد المحاولة.";
         }
-        if (lower.contains("http error 404")) return "لم يعد الفيديو متاحاً على الرابط (404).";
         String technical = raw;
         int idx = Math.max(technical.lastIndexOf("ERROR:"), technical.lastIndexOf("Error:"));
         if (idx >= 0) technical = technical.substring(idx);
@@ -487,24 +456,41 @@ public class DownloadService extends Service {
         return file;
     }
 
-    private static boolean isAudio(String extension) {
-        return "mp3".equals(extension) || "m4a".equals(extension) ||
-                "wav".equals(extension) || "flac".equals(extension) || "opus".equals(extension);
+    private static final class DownloadFailedException extends IOException {
+        DownloadFailedException(String message) { super(message); }
     }
 
     private static String mimeFor(String filename) {
         int dot = filename.lastIndexOf('.');
         String ext = (dot >= 0 ? filename.substring(dot + 1) : "").toLowerCase(Locale.ROOT);
         switch (ext) {
-            case "mp4": return "video/mp4";
+            case "mp4":
+            case "m4v": return "video/mp4";
             case "mkv": return "video/x-matroska";
             case "webm": return "video/webm";
             case "mov": return "video/quicktime";
+            case "ts":
+            case "m2ts": return "video/mp2t";
+            case "avi": return "video/x-msvideo";
+            case "flv": return "video/x-flv";
+            case "3gp": return "video/3gpp";
+            case "mpg":
+            case "mpeg": return "video/mpeg";
+            case "ogv": return "video/ogg";
             case "mp3": return "audio/mpeg";
             case "m4a": return "audio/mp4";
             case "wav": return "audio/wav";
             case "flac": return "audio/flac";
             case "opus": return "audio/opus";
+            case "aac": return "audio/aac";
+            case "ogg":
+            case "oga": return "audio/ogg";
+            case "weba": return "audio/webm";
+            case "wma": return "audio/x-ms-wma";
+            case "aiff": return "audio/aiff";
+            case "alac": return "audio/mp4";
+            case "mka": return "audio/x-matroska";
+            case "ac3": return "audio/ac3";
             default: return "application/octet-stream";
         }
     }

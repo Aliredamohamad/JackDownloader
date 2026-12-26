@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
     private static final Pattern URL_PATTERN = Pattern.compile("https?://[^\\s<>\"']+", Pattern.CASE_INSENSITIVE);
 
     private static final String[] FORMAT_CHOICES = {
-            "تلقائي • MP4 متوافق", "MP4 • فيديو", "MKV • فيديو", "WEBM • فيديو",
+            "تلقائي • أفضل صيغة متاحة", "MP4 • فيديو", "MKV • فيديو", "WEBM • فيديو",
             "MOV • فيديو", "MP3 • صوت", "M4A • صوت", "WAV • صوت",
             "FLAC • صوت", "OPUS • صوت"
     };
@@ -63,11 +63,11 @@ public class MainActivity extends Activity {
             "auto", "mp4", "mkv", "webm", "mov", "mp3", "m4a", "wav", "flac", "opus"
     };
     private static final String[] QUALITY_CHOICES = {
-            "تلقائي • جودة متوازنة 1080p", "أعلى جودة متاحة", "4K • 2160p",
+            "تلقائي • جودة متوازنة 1080p", "أعلى جودة متاحة", "8K • 4320p", "4K • 2160p",
             "2K • 1440p", "Full HD • 1080p", "HD • 720p",
             "480p", "360p", "240p"
     };
-    private static final int[] HEIGHTS = {1080, 0, 2160, 1440, 1080, 720, 480, 360, 240};
+    private static final int[] HEIGHTS = {1080, 0, 4320, 2160, 1440, 1080, 720, 480, 360, 240};
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private boolean ready = false;
@@ -182,14 +182,17 @@ public class MainActivity extends Activity {
                         getSharedPreferences("yt_dlp_updates", MODE_PRIVATE);
                 long now = System.currentTimeMillis();
                 long lastCheck = prefs.getLong("checked_at", 0L);
-                long fourDays = 4L * 24L * 60L * 60L * 1000L;
-                if (manual || lastCheck <= 0 || now - lastCheck > fourDays) {
-                    prefs.edit().putLong("checked_at", now).apply();
+                long oneDay = 24L * 60L * 60L * 1000L;
+                long lastFailure = prefs.getLong("failed_at", 0L);
+                boolean retryDue = lastFailure <= 0 || now < lastFailure || now - lastFailure >= 15L * 60L * 1000L;
+                if (manual || (retryDue && (lastCheck <= 0 || now < lastCheck || now - lastCheck >= oneDay))) {
                     try {
                         YoutubeDL.UpdateStatus updated = YoutubeDL.getInstance()
                                 .updateYoutubeDL(getApplicationContext(), YoutubeDL.UpdateChannel._STABLE);
+                        prefs.edit().putLong("checked_at", System.currentTimeMillis()).remove("failed_at").apply();
                         if (updated != null) engineStatus = "محرك التنزيل محدّث وجاهز • " + updated;
                     } catch (Throwable updateError) {
+                        prefs.edit().putLong("failed_at", System.currentTimeMillis()).apply();
                         String cause = updateError.getMessage();
                         if (cause == null || cause.isEmpty()) {
                             cause = updateError.getClass().getSimpleName();
@@ -368,7 +371,7 @@ public class MainActivity extends Activity {
             result = result.substring(0, result.length() - 1);
         }
         Uri uri = Uri.parse(result);
-        if (TextUtils.isEmpty(uri.getHost())) return null;
+        if (TextUtils.isEmpty(uri.getHost()) || uri.getUserInfo() != null) return null;
         return result;
     }
 
@@ -381,13 +384,20 @@ public class MainActivity extends Activity {
         statusText.setText("جارٍ تحليل الرابط...");
         executor.execute(() -> {
             try {
-                VideoInfo info = YoutubeDL.getInstance().getInfo(url);
+                VideoInfo analyzed;
+                try {
+                    analyzed = YoutubeDL.getInstance().getInfo(DownloadService.publicRequest(url, false));
+                } catch (Exception initial) {
+                    if (!PublicDownloadPolicy.mayTryGeneric(initial.getMessage())) throw initial;
+                    analyzed = YoutubeDL.getInstance().getInfo(DownloadService.publicRequest(url, true));
+                }
+                final VideoInfo info = analyzed;
                 runOnUiThread(() -> {
                     titleText.setText(TextUtils.isEmpty(info.getTitle()) ? "رابط مدعوم ✓" : info.getTitle());
                     statusText.setText("اختيار ذكي جاهز • يمكنك تغيير الصيغة أو الدقة");
                 });
             } catch (Exception ex) {
-                runOnUiThread(() -> statusText.setText("لم ينجح التحليل: " + message(ex)));
+                runOnUiThread(() -> statusText.setText("لم ينجح التحليل: " + DownloadService.friendlyFailure(ex)));
             } finally {
                 runOnUiThread(() -> { analyzing = false; updateActions(); });
             }
