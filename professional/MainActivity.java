@@ -52,15 +52,16 @@ public class MainActivity extends Activity {
     private static final int REQ_MEDIA = 62;
     private static final int REQ_NOTIFY = 63;
     private static final int REQ_PICK = 64;
+    private static final int REQ_BROWSER = 65;
     private static final Pattern URL_PATTERN = Pattern.compile("https?://[^\\s<>\"']+", Pattern.CASE_INSENSITIVE);
 
     private static final String[] FORMAT_CHOICES = {
             "تلقائي • أفضل صيغة متاحة", "MP4 • فيديو", "MKV • فيديو", "WEBM • فيديو",
             "MOV • فيديو", "MP3 • صوت", "M4A • صوت", "WAV • صوت",
-            "FLAC • صوت", "OPUS • صوت"
+            "FLAC • صوت", "OPUS • صوت", "الملف الأصلي • رابط مباشر"
     };
     private static final String[] EXTENSIONS = {
-            "auto", "mp4", "mkv", "webm", "mov", "mp3", "m4a", "wav", "flac", "opus"
+            "auto", "mp4", "mkv", "webm", "mov", "mp3", "m4a", "wav", "flac", "opus", "original"
     };
     private static final String[] QUALITY_CHOICES = {
             "تلقائي • جودة متوازنة 1080p", "أعلى جودة متاحة", "8K • 4320p", "4K • 2160p",
@@ -72,6 +73,7 @@ public class MainActivity extends Activity {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private boolean ready = false;
     private boolean analyzing = false;
+    private boolean browserResult = false;
     private EditText urlInput;
     private Spinner formatSpinner;
     private Spinner qualitySpinner;
@@ -106,6 +108,7 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle bundle) {
         super.onCreate(bundle);
         setContentView(R.layout.activity_main);
+        ScreenInsets.apply(findViewById(R.id.scrollRoot));
         urlInput = findViewById(R.id.editUrl);
         formatSpinner = findViewById(R.id.spinnerFormat);
         qualitySpinner = findViewById(R.id.spinnerQuality);
@@ -118,6 +121,12 @@ public class MainActivity extends Activity {
 
         configureSpinner(formatSpinner, FORMAT_CHOICES);
         configureSpinner(qualitySpinner, QUALITY_CHOICES);
+        formatSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int position, long id) {
+                updateActions();
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> p) {}
+        });
         analyzeButton.setEnabled(false);
         downloadButton.setEnabled(false);
 
@@ -127,13 +136,14 @@ public class MainActivity extends Activity {
         cancelButton.setOnClickListener(v -> cancelDownload());
         findViewById(R.id.btnOpenDownloads).setOnClickListener(v -> showPhoneMedia());
         addProfessionalPanels();
+        addBrowserButton();
         addDownloadDiagnostics();
         TouchEffects.installRecursively(findViewById(R.id.scrollRoot));
         animateFirstAppearance();
         clipboardPrompt = new ClipboardDownloadPrompt(this, new ClipboardDownloadPrompt.Actions() {
             @Override public void download(String link) {
                 urlInput.setText(link);
-                if (ready && !analyzing && !DownloadService.running) {
+                if ((ready || originalSelected()) && !analyzing && !DownloadService.running) {
                     startDownload();
                 } else {
                     statusText.setText("الرابط جاهز • اضغط «تنزيل» عند جاهزية المحرّك");
@@ -231,8 +241,10 @@ public class MainActivity extends Activity {
         lastErrorButton.setText("نسخ تفاصيل آخر فشل");
         lastErrorButton.setAllCaps(false);
         lastErrorButton.setOnClickListener(v -> {
-            String error = getSharedPreferences("download_state", MODE_PRIVATE)
-                    .getString("last_error", "");
+            android.content.SharedPreferences preferences = getSharedPreferences("download_state", MODE_PRIVATE);
+            String error = preferences.getString("last_error", "");
+            String diagnostics = preferences.getString("last_diagnostic", "");
+            if (diagnostics != null && !diagnostics.isEmpty()) error += "\n" + diagnostics;
             if (error == null || error.isEmpty()) {
                 toast("لم يسجل أي خطأ حتى الآن");
                 return;
@@ -279,13 +291,14 @@ public class MainActivity extends Activity {
             showTransfer(state.getString("status", "جارٍ التنزيل..."), state.getInt("progress", 0), true);
         } else {
             String lastError = state.getString("last_error", "");
-            if (!lastError.isEmpty()) {
+            if (!lastError.isEmpty() && !browserResult) {
                 statusText.setText("آخر فشل: " + lastError);
             }
             updateActions();
         }
         refreshErrorButton();
-        urlInput.postDelayed(() -> pasteLink(false), 180);
+        if (!browserResult) urlInput.postDelayed(() -> pasteLink(false), 180);
+        browserResult = false;
         if (clipboardPrompt != null) clipboardPrompt.resume();
         if (mediaOpened && hasMediaPermission()) loadPhoneMedia();
     }
@@ -378,26 +391,54 @@ public class MainActivity extends Activity {
     private void analyzeLink() {
         String url = extractUrl(urlInput.getText().toString());
         if (url == null) { toast("ألصق رابط فيديو أو صوت أولاً"); return; }
-        if (!ready || analyzing || DownloadService.running) return;
+        if ((!ready && !originalSelected()) || analyzing || DownloadService.running) return;
+        final boolean direct = originalSelected();
         analyzing = true;
         updateActions();
         statusText.setText("جارٍ تحليل الرابط...");
         executor.execute(() -> {
+            String stage = direct ? "فحص الملف الأصلي" : "تحويل رابط المشاركة";
             try {
+                if (direct) {
+                    try (PublicLinks.Reply file = PublicLinks.openMedia(url)) {
+                        final String type = file.contentType();
+                        clearAnalysisFailure();
+                        runOnUiThread(() -> {
+                            titleText.setText("ملف مباشر • " + type);
+                            statusText.setText("تم التحقق من نوع الملف المقدم من الموقع؛ يمكنك بدء التنزيل.");
+                            refreshErrorButton();
+                        });
+                    }
+                    return;
+                }
+                String resolved = PublicLinks.resolveShare(url);
+                stage = "تحليل الصفحة بمحرك yt-dlp";
                 VideoInfo analyzed;
                 try {
-                    analyzed = YoutubeDL.getInstance().getInfo(DownloadService.publicRequest(url, false));
+                    analyzed = YoutubeDL.getInstance().getInfo(DownloadService.publicRequest(resolved, false));
                 } catch (Exception initial) {
                     if (!PublicDownloadPolicy.mayTryGeneric(initial.getMessage())) throw initial;
-                    analyzed = YoutubeDL.getInstance().getInfo(DownloadService.publicRequest(url, true));
+                    analyzed = YoutubeDL.getInstance().getInfo(DownloadService.publicRequest(resolved, true));
                 }
                 final VideoInfo info = analyzed;
+                clearAnalysisFailure();
                 runOnUiThread(() -> {
                     titleText.setText(TextUtils.isEmpty(info.getTitle()) ? "رابط مدعوم ✓" : info.getTitle());
                     statusText.setText("اختيار ذكي جاهز • يمكنك تغيير الصيغة أو الدقة");
+                    if (!url.equals(resolved) && url.equals(urlInput.getText().toString().trim())) {
+                        urlInput.setText(resolved);
+                        lastSeenClipboard = resolved;
+                    }
+                    refreshErrorButton();
                 });
             } catch (Exception ex) {
-                runOnUiThread(() -> statusText.setText("لم ينجح التحليل: " + DownloadService.friendlyFailure(ex)));
+                final String error = DownloadService.friendlyFailure(ex);
+                getSharedPreferences("download_state", MODE_PRIVATE).edit().putString("last_error", error)
+                        .putString("last_diagnostic", PublicLinks.diagnostic(stage, url, ex)).apply();
+                runOnUiThread(() -> {
+                    statusText.setText("لم ينجح التحليل: " + error);
+                    refreshErrorButton();
+                });
             } finally {
                 runOnUiThread(() -> { analyzing = false; updateActions(); });
             }
@@ -407,7 +448,7 @@ public class MainActivity extends Activity {
     private void startDownload() {
         String link = extractUrl(urlInput.getText().toString());
         if (link == null) { toast("الصق رابطاً أولاً"); return; }
-        if (!ready || analyzing || DownloadService.running) {
+        if ((!ready && !originalSelected()) || analyzing || DownloadService.running) {
             toast("المحرّك مشغول حالياً");
             return;
         }
@@ -459,10 +500,43 @@ public class MainActivity extends Activity {
     }
 
     private void updateActions() {
-        boolean idle = ready && !analyzing && !DownloadService.running;
+        boolean direct = originalSelected();
+        boolean idle = (ready || direct) && !analyzing && !DownloadService.running;
+        qualitySpinner.setEnabled(!direct);
         analyzeButton.setEnabled(idle);
         downloadButton.setEnabled(idle);
         cancelButton.setEnabled(DownloadService.running);
+    }
+
+    private boolean originalSelected() {
+        return formatSpinner != null && formatSpinner.getSelectedItemPosition() == EXTENSIONS.length - 1;
+    }
+
+    private void clearAnalysisFailure() {
+        getSharedPreferences("download_state", MODE_PRIVATE).edit()
+                .remove("last_error").remove("last_diagnostic").apply();
+    }
+
+    private void addBrowserButton() {
+        ScrollView scroll = findViewById(R.id.scrollRoot);
+        LinearLayout root = (LinearLayout) scroll.getChildAt(0);
+        Button browser = new Button(this);
+        browser.setText("تصفح المواقع والبحث عن الفيديو");
+        browser.setAllCaps(false);
+        browser.setTextColor(Color.rgb(10, 16, 32));
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(Color.rgb(88, 217, 197));
+        d.setCornerRadius(dp(14));
+        browser.setBackground(d);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(54));
+        lp.topMargin = dp(12);
+        root.addView(browser, 3, lp);
+        browser.setOnClickListener(v -> {
+            Intent open = new Intent(this, BrowserActivity.class);
+            String link = extractUrl(urlInput.getText().toString());
+            if (PublicLinks.isHttps(link)) open.putExtra(BrowserActivity.EXTRA_URL, link);
+            startActivityForResult(open, REQ_BROWSER);
+        });
     }
 
     private void addProfessionalPanels() {
@@ -789,6 +863,22 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_BROWSER && resultCode == RESULT_OK && data != null) {
+            String url = data.getStringExtra(BrowserActivity.EXTRA_URL);
+            if (PublicLinks.isHttps(url)) {
+                browserResult = true;
+                urlInput.setText(url);
+                lastSeenClipboard = url;
+                formatSpinner.setSelection(data.getBooleanExtra(BrowserActivity.EXTRA_DIRECT, false)
+                        ? EXTENSIONS.length - 1 : 0);
+                titleText.setText("رابط من المتصفح");
+                statusText.setText("اختر التحليل أو ابدأ التنزيل.");
+                updateActions();
+                ScrollView scroll = findViewById(R.id.scrollRoot);
+                scroll.smoothScrollTo(0, 0);
+            }
+            return;
+        }
         if (requestCode == REQ_PICK && resultCode == RESULT_OK && data != null && data.getData() != null) {
             String mime = getContentResolver().getType(data.getData());
             String mediaName = resolveMediaName(data.getData()).toLowerCase(Locale.ROOT);

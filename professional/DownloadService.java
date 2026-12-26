@@ -191,20 +191,40 @@ public class DownloadService extends Service {
         File staging = null;
         String jobId = "jack_" + UUID.randomUUID().toString();
         boolean succeeded = false;
+        String diagnostic = "";
+        String stage = "تجهيز التنزيل";
         String lastFailure = "لم ينجح التنزيل من المصدر المحدد";
         int formatAttempts = PublicDownloadPolicy.isAudio(extension) ? 2 : 3;
         int formatAttempt = 0;
         boolean generic = false;
         try {
-            YoutubeDL.getInstance().init(getApplicationContext());
-            FFmpeg.getInstance().init(getApplicationContext());
             if (cancelled.get()) return;
-
             File parent = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
             if (parent == null) parent = getFilesDir();
             staging = new File(parent, jobId);
             if (!staging.mkdirs() && !staging.isDirectory())
                 throw new IOException("تعذّر إنشاء مجلد التنزيل المؤقت");
+
+            if ("original".equals(extension)) {
+                stage = "استلام الملف الأصلي عبر HTTPS";
+                File file = downloadOriginal(url, staging);
+                if (cancelled.get()) return;
+                stage = "حفظ الملف في الهاتف";
+                savePublicDownload(file);
+                succeeded = true;
+                progress = 100;
+                getSharedPreferences("download_state", MODE_PRIVATE).edit()
+                        .remove("last_error").remove("last_diagnostic").apply();
+                updateState("✓ اكتمل حفظ الملف الأصلي • Download/Jack Downloader", 100, false);
+                return;
+            }
+
+            stage = "تحويل رابط المشاركة";
+            String resolved = PublicLinks.resolveShare(url);
+            if (cancelled.get()) return;
+            stage = "تشغيل محرك yt-dlp";
+            YoutubeDL.getInstance().init(getApplicationContext());
+            FFmpeg.getInstance().init(getApplicationContext());
 
             // At most three format attempts and one extra public generic-extractor attempt.
             for (int step = 0; step < formatAttempts + 1 && !cancelled.get(); step++) {
@@ -217,7 +237,7 @@ public class DownloadService extends Service {
                 progress = 0;
                 try {
                     YoutubeDLRequest request = makeRequest(
-                            url, extension, maxHeight, attemptDir, formatAttempt, generic);
+                            resolved, extension, maxHeight, attemptDir, formatAttempt, generic);
                     showProgress(generic
                             ? "جارٍ اكتشاف الوسائط العامة عبر المستخرج العام..."
                             : formatAttempt == 0 ? "جارٍ تنزيل الفيديو أو الصوت..."
@@ -258,7 +278,7 @@ public class DownloadService extends Service {
                     succeeded = true;
                     progress = 100;
                     getSharedPreferences("download_state", MODE_PRIVATE)
-                            .edit().remove("last_error").apply();
+                            .edit().remove("last_error").remove("last_diagnostic").apply();
                     String result = formatAttempt > 0
                             ? "✓ اكتمل التنزيل بطريقة بديلة • تحقّق من صيغة الملف المحفوظ"
                             : "✓ اكتمل التنزيل • محفوظ في Download/Jack Downloader";
@@ -267,6 +287,7 @@ public class DownloadService extends Service {
                 } catch (Exception problem) {
                     if (cancelled.get()) return;
                     lastFailure = friendlyFailure(problem);
+                    diagnostic = PublicLinks.diagnostic(generic ? "المستخرج العام" : "محرك yt-dlp: استخراج/تنزيل", resolved, problem);
                     if (problem instanceof InterruptedException) {
                         Thread.currentThread().interrupt();
                         break;
@@ -292,8 +313,9 @@ public class DownloadService extends Service {
         } catch (Exception ex) {
             if (!cancelled.get()) {
                 String error = ex instanceof DownloadFailedException ? ex.getMessage() : friendlyFailure(ex);
+                if (diagnostic.isEmpty()) diagnostic = PublicLinks.diagnostic(stage, url, ex);
                 getSharedPreferences("download_state", MODE_PRIVATE)
-                        .edit().putString("last_error", error).apply();
+                        .edit().putString("last_error", error).putString("last_diagnostic", diagnostic).apply();
                 updateState("فشل التنزيل: " + error, progress, false);
             }
         } finally {
@@ -310,6 +332,32 @@ public class DownloadService extends Service {
                 notifyResult("لم يكتمل التنزيل", "افتح التطبيق لمعرفة السبب المحدّد", false);
             }
             stopSelf();
+        }
+    }
+
+    private File downloadOriginal(String url, File staging) throws IOException {
+        showProgress("جارٍ الاتصال برابط الملف المباشر...", 0);
+        try (PublicLinks.Reply response = PublicLinks.openMedia(url)) {
+            String ext = PublicLinks.extension(response.contentType());
+            if (ext == null) throw new IOException("ليس ملف وسائط مباشراً");
+            File file = new File(staging, "Jack_" + System.currentTimeMillis() + "." + ext);
+            long expected = response.length();
+            long copied = 0;
+            try (InputStream input = response.body(); OutputStream output = new FileOutputStream(file)) {
+                byte[] buffer = new byte[64 * 1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (cancelled.get()) throw new IOException("تم الإلغاء");
+                    output.write(buffer, 0, count);
+                    copied += count;
+                    int pct = expected > 0 ? (int)Math.min(98, 100.0 * copied / expected) : 0;
+                    showProgress(String.format(Locale.ROOT, "جارٍ استلام الملف الأصلي • %.1f MB", copied / 1048576.0), pct);
+                }
+                output.flush();
+            }
+            if (copied == 0 || (expected >= 0 && copied != expected))
+                throw new IOException("لم يصل الملف الأصلي كاملاً");
+            return file;
         }
     }
 
@@ -341,6 +389,7 @@ public class DownloadService extends Service {
     }
 
     static String friendlyFailure(Exception exception) {
+        if (exception instanceof PublicLinks.LinkException) return exception.getMessage();
         String raw = exception.getMessage();
         if (TextUtils.isEmpty(raw)) raw = exception.getClass().getSimpleName();
         String lower = raw.toLowerCase(Locale.ROOT);
